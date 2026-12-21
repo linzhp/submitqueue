@@ -95,7 +95,15 @@ func ConcludeBatchRequests(ctx context.Context, store orchstorage.Storage, regis
 	if requestState != entity.RequestStateError {
 		failure = Failure{}
 	}
-	base := map[string]string{"batch_id": batch.ID}
+	base := map[string]string{entity.RequestLogMetadataKeyBatchID: batch.ID}
+	if requestState == entity.RequestStateLanded {
+		if batch.WinningPathID != "" {
+			base[entity.RequestLogMetadataKeyPathID] = batch.WinningPathID
+		}
+		if batch.WinningBuildID != "" {
+			base[entity.RequestLogMetadataKeyBuildID] = batch.WinningBuildID
+		}
+	}
 	for key, value := range failure.Details {
 		base[key] = value
 	}

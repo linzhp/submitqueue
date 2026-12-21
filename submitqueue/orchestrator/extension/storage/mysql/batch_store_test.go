@@ -43,12 +43,14 @@ func setupBatchStoreTest(t *testing.T) (*sql.DB, sqlmock.Sqlmock, storage.BatchS
 
 func TestBatchStore_Get(t *testing.T) {
 	want := entity.Batch{
-		ID:           "1",
-		Queue:        "monorepo",
-		Contains:     []string{"1", "2"},
-		Dependencies: []string{"0"},
-		State:        entity.BatchStateCreated,
-		Version:      1,
+		ID:             "1",
+		Queue:          "monorepo",
+		Contains:       []string{"1", "2"},
+		Dependencies:   []string{"0"},
+		State:          entity.BatchStateLanding,
+		WinningPathID:  "path-1",
+		WinningBuildID: "build-1",
+		Version:        1,
 	}
 	containsJSON, err := json.Marshal(want.Contains)
 	require.NoError(t, err)
@@ -67,9 +69,9 @@ func TestBatchStore_Get(t *testing.T) {
 			name: "found",
 			id:   want.ID,
 			setup: func(mock sqlmock.Sqlmock) {
-				rows := sqlmock.NewRows([]string{"id", "queue", "contains", "dependencies", "state", "version"}).
-					AddRow(want.ID, want.Queue, containsJSON, dependenciesJSON, string(want.State), want.Version)
-				mock.ExpectQuery("SELECT id, queue, contains, dependencies, state, version FROM batch").
+				rows := sqlmock.NewRows([]string{"id", "queue", "contains", "dependencies", "state", "version", "winning_path_id", "winning_build_id"}).
+					AddRow(want.ID, want.Queue, containsJSON, dependenciesJSON, string(want.State), want.Version, want.WinningPathID, want.WinningBuildID)
+				mock.ExpectQuery("SELECT id, queue, contains, dependencies, state, version, COALESCE").
 					WithArgs("monorepo", want.ID).
 					WillReturnRows(rows)
 			},
@@ -79,7 +81,7 @@ func TestBatchStore_Get(t *testing.T) {
 			name: "not found",
 			id:   "missing",
 			setup: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery("SELECT id, queue, contains, dependencies, state, version FROM batch").
+				mock.ExpectQuery("SELECT id, queue, contains, dependencies, state, version, COALESCE").
 					WithArgs("monorepo", "missing").
 					WillReturnError(sql.ErrNoRows)
 			},
@@ -90,7 +92,7 @@ func TestBatchStore_Get(t *testing.T) {
 			name: "query error",
 			id:   "bad",
 			setup: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery("SELECT id, queue, contains, dependencies, state, version FROM batch").
+				mock.ExpectQuery("SELECT id, queue, contains, dependencies, state, version, COALESCE").
 					WithArgs("monorepo", "bad").
 					WillReturnError(fmt.Errorf("connection reset"))
 			},
@@ -100,9 +102,9 @@ func TestBatchStore_Get(t *testing.T) {
 			name: "malformed contains JSON",
 			id:   "malformed",
 			setup: func(mock sqlmock.Sqlmock) {
-				rows := sqlmock.NewRows([]string{"id", "queue", "contains", "dependencies", "state", "version"}).
-					AddRow(want.ID, want.Queue, []byte("not json"), dependenciesJSON, string(want.State), want.Version)
-				mock.ExpectQuery("SELECT id, queue, contains, dependencies, state, version FROM batch").
+				rows := sqlmock.NewRows([]string{"id", "queue", "contains", "dependencies", "state", "version", "winning_path_id", "winning_build_id"}).
+					AddRow(want.ID, want.Queue, []byte("not json"), dependenciesJSON, string(want.State), want.Version, want.WinningPathID, want.WinningBuildID)
+				mock.ExpectQuery("SELECT id, queue, contains, dependencies, state, version, COALESCE").
 					WithArgs("monorepo", "malformed").
 					WillReturnRows(rows)
 			},
@@ -152,7 +154,7 @@ func TestBatchStore_Create(t *testing.T) {
 			name: "success",
 			setup: func(mock sqlmock.Sqlmock) {
 				mock.ExpectExec("INSERT INTO batch").
-					WithArgs(batch.ID, batch.Queue, sqlmock.AnyArg(), sqlmock.AnyArg(), batch.State, batch.Version).
+					WithArgs(batch.ID, batch.Queue, sqlmock.AnyArg(), sqlmock.AnyArg(), batch.State, batch.Version, batch.WinningPathID, batch.WinningBuildID).
 					WillReturnResult(sqlmock.NewResult(0, 1))
 			},
 		},
@@ -160,7 +162,7 @@ func TestBatchStore_Create(t *testing.T) {
 			name: "duplicate id returns ErrAlreadyExists",
 			setup: func(mock sqlmock.Sqlmock) {
 				mock.ExpectExec("INSERT INTO batch").
-					WithArgs(batch.ID, batch.Queue, sqlmock.AnyArg(), sqlmock.AnyArg(), batch.State, batch.Version).
+					WithArgs(batch.ID, batch.Queue, sqlmock.AnyArg(), sqlmock.AnyArg(), batch.State, batch.Version, batch.WinningPathID, batch.WinningBuildID).
 					WillReturnError(&mysql.MySQLError{Number: mysqlErrDuplicateEntry})
 			},
 			wantErr:   true,
@@ -170,7 +172,7 @@ func TestBatchStore_Create(t *testing.T) {
 			name: "other exec error",
 			setup: func(mock sqlmock.Sqlmock) {
 				mock.ExpectExec("INSERT INTO batch").
-					WithArgs(batch.ID, batch.Queue, sqlmock.AnyArg(), sqlmock.AnyArg(), batch.State, batch.Version).
+					WithArgs(batch.ID, batch.Queue, sqlmock.AnyArg(), sqlmock.AnyArg(), batch.State, batch.Version, batch.WinningPathID, batch.WinningBuildID).
 					WillReturnError(fmt.Errorf("connection reset"))
 			},
 			wantErr: true,
@@ -201,12 +203,14 @@ func TestBatchStore_Create(t *testing.T) {
 func TestBatchStore_Update(t *testing.T) {
 	const oldVersion, newVersion = int32(1), int32(2)
 	batch := entity.Batch{
-		ID:           "1",
-		Queue:        "monorepo",
-		Contains:     []string{"3", "4"},
-		Dependencies: []string{"1", "2"},
-		State:        entity.BatchStateLanding,
-		Version:      oldVersion,
+		ID:             "1",
+		Queue:          "monorepo",
+		Contains:       []string{"3", "4"},
+		Dependencies:   []string{"1", "2"},
+		State:          entity.BatchStateLanding,
+		WinningPathID:  "path-1",
+		WinningBuildID: "build-1",
+		Version:        oldVersion,
 	}
 	containsJSON, err := json.Marshal(batch.Contains)
 	require.NoError(t, err)
@@ -225,7 +229,7 @@ func TestBatchStore_Update(t *testing.T) {
 			batch: batch,
 			setup: func(mock sqlmock.Sqlmock) {
 				mock.ExpectExec("UPDATE batch").
-					WithArgs(containsJSON, dependenciesJSON, batch.State, newVersion, batch.Queue, batch.ID, oldVersion).
+					WithArgs(containsJSON, dependenciesJSON, batch.State, newVersion, batch.WinningPathID, batch.WinningBuildID, batch.Queue, batch.ID, oldVersion).
 					WillReturnResult(sqlmock.NewResult(0, 1))
 			},
 		},
@@ -234,7 +238,7 @@ func TestBatchStore_Update(t *testing.T) {
 			batch: batch,
 			setup: func(mock sqlmock.Sqlmock) {
 				mock.ExpectExec("UPDATE batch").
-					WithArgs(containsJSON, dependenciesJSON, batch.State, newVersion, batch.Queue, batch.ID, oldVersion).
+					WithArgs(containsJSON, dependenciesJSON, batch.State, newVersion, batch.WinningPathID, batch.WinningBuildID, batch.Queue, batch.ID, oldVersion).
 					WillReturnResult(sqlmock.NewResult(0, 0))
 			},
 			wantErr:   true,
@@ -245,7 +249,7 @@ func TestBatchStore_Update(t *testing.T) {
 			batch: batch,
 			setup: func(mock sqlmock.Sqlmock) {
 				mock.ExpectExec("UPDATE batch").
-					WithArgs(containsJSON, dependenciesJSON, batch.State, newVersion, batch.Queue, batch.ID, oldVersion).
+					WithArgs(containsJSON, dependenciesJSON, batch.State, newVersion, batch.WinningPathID, batch.WinningBuildID, batch.Queue, batch.ID, oldVersion).
 					WillReturnError(fmt.Errorf("connection reset"))
 			},
 			wantErr: true,
@@ -255,7 +259,7 @@ func TestBatchStore_Update(t *testing.T) {
 			batch: batch,
 			setup: func(mock sqlmock.Sqlmock) {
 				mock.ExpectExec("UPDATE batch").
-					WithArgs(containsJSON, dependenciesJSON, batch.State, newVersion, batch.Queue, batch.ID, oldVersion).
+					WithArgs(containsJSON, dependenciesJSON, batch.State, newVersion, batch.WinningPathID, batch.WinningBuildID, batch.Queue, batch.ID, oldVersion).
 					WillReturnResult(sqlmock.NewErrorResult(fmt.Errorf("driver error")))
 			},
 			wantErr: true,
@@ -270,7 +274,7 @@ func TestBatchStore_Update(t *testing.T) {
 			},
 			setup: func(mock sqlmock.Sqlmock) {
 				mock.ExpectExec("UPDATE batch").
-					WithArgs([]byte("null"), []byte("null"), batch.State, newVersion, batch.Queue, batch.ID, oldVersion).
+					WithArgs([]byte("null"), []byte("null"), batch.State, newVersion, "", "", batch.Queue, batch.ID, oldVersion).
 					WillReturnResult(sqlmock.NewResult(0, 1))
 			},
 		},
@@ -286,7 +290,7 @@ func TestBatchStore_Update(t *testing.T) {
 			},
 			setup: func(mock sqlmock.Sqlmock) {
 				mock.ExpectExec("UPDATE batch").
-					WithArgs([]byte("[]"), []byte("[]"), batch.State, newVersion, batch.Queue, batch.ID, oldVersion).
+					WithArgs([]byte("[]"), []byte("[]"), batch.State, newVersion, "", "", batch.Queue, batch.ID, oldVersion).
 					WillReturnResult(sqlmock.NewResult(0, 1))
 			},
 		},

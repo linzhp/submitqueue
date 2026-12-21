@@ -168,6 +168,14 @@ type Batch struct {
 	// The state of the batch lifecycle this batch is in. Updateable field with Version for optimistic locking.
 	State BatchState
 
+	// WinningPathID is the speculation path whose successful build authorized
+	// landing. It is empty until the batch enters Landing.
+	WinningPathID string
+
+	// WinningBuildID is the build for WinningPathID that authorized landing.
+	// It is empty until the batch enters Landing.
+	WinningBuildID string
+
 	// Version is the version of the object. It is used for optimistic locking.
 	// Versioning starts at 1 and is incremented for each change to the object.
 	Version int32

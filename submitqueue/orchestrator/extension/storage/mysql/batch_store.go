@@ -52,9 +52,9 @@ func (s *batchStore) Get(ctx context.Context, id string) (ret entity.Batch, retE
 	var dependenciesJSON []byte
 
 	err := s.db.QueryRowContext(ctx,
-		"SELECT id, queue, contains, dependencies, state, version FROM batch WHERE queue = ? AND id = ?",
+		"SELECT id, queue, contains, dependencies, state, version, COALESCE(winning_path_id, ''), COALESCE(winning_build_id, '') FROM batch WHERE queue = ? AND id = ?",
 		s.queue, id,
-	).Scan(&batch.ID, &batch.Queue, &containsJSON, &dependenciesJSON, &batch.State, &batch.Version)
+	).Scan(&batch.ID, &batch.Queue, &containsJSON, &dependenciesJSON, &batch.State, &batch.Version, &batch.WinningPathID, &batch.WinningBuildID)
 
 	if errors.Is(err, sql.ErrNoRows) {
 		return entity.Batch{}, storage.WrapNotFound(err)
@@ -94,8 +94,8 @@ func (s *batchStore) Create(ctx context.Context, batch entity.Batch) (retErr err
 	}
 
 	_, err = s.db.ExecContext(ctx,
-		"INSERT INTO batch (id, queue, contains, dependencies, state, version) VALUES (?, ?, ?, ?, ?, ?)",
-		batch.ID, batch.Queue, containsJSON, dependenciesJSON, batch.State, batch.Version,
+		"INSERT INTO batch (id, queue, contains, dependencies, state, version, winning_path_id, winning_build_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+		batch.ID, batch.Queue, containsJSON, dependenciesJSON, batch.State, batch.Version, batch.WinningPathID, batch.WinningBuildID,
 	)
 	if err != nil {
 		var mysqlErr *mysql.MySQLError
@@ -130,8 +130,8 @@ func (s *batchStore) Update(ctx context.Context, batch entity.Batch, oldVersion,
 	}
 
 	result, err := s.db.ExecContext(ctx,
-		"UPDATE batch SET contains = ?, dependencies = ?, state = ?, version = ? WHERE queue = ? AND id = ? AND version = ?",
-		containsJSON, dependenciesJSON, batch.State, newVersion, batch.Queue, batch.ID, oldVersion,
+		"UPDATE batch SET contains = ?, dependencies = ?, state = ?, version = ?, winning_path_id = ?, winning_build_id = ? WHERE queue = ? AND id = ? AND version = ?",
+		containsJSON, dependenciesJSON, batch.State, newVersion, batch.WinningPathID, batch.WinningBuildID, batch.Queue, batch.ID, oldVersion,
 	)
 	if err != nil {
 		return fmt.Errorf(

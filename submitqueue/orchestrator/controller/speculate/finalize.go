@@ -96,11 +96,13 @@ func (c *Controller) finalize(ctx context.Context, snap *snapshot) error {
 			}
 
 			bypassed := false
+			var winner entity.SpeculationPathEntry
 			if decision == outcomeLand {
 				// The winning path carries the head out of the queue; its
 				// siblings cannot help it any more and are still holding CI
 				// slots the rest of the queue could use.
-				winner, ok := landablePath(set, *snap)
+				var ok bool
+				winner, ok = landablePath(set, *snap)
 				if !ok {
 					winner, bypassed = bypassablePath(batch, set, *snap)
 				}
@@ -110,7 +112,7 @@ func (c *Controller) finalize(ctx context.Context, snap *snapshot) error {
 				}
 			}
 
-			committed, err := c.commitOutcome(ctx, snap, batch, decision)
+			committed, err := c.commitOutcome(ctx, snap, batch, decision, winner)
 			if err != nil {
 				return err
 			}
@@ -227,7 +229,7 @@ func (c *Controller) finalizeCancellations(ctx context.Context, snap *snapshot, 
 			continue
 		}
 
-		committed, err := c.commitOutcome(ctx, snap, batch, outcomeCancel)
+		committed, err := c.commitOutcome(ctx, snap, batch, outcomeCancel, entity.SpeculationPathEntry{})
 		if err != nil {
 			return err
 		}
@@ -247,7 +249,7 @@ func (c *Controller) finalizeCancellations(ctx context.Context, snap *snapshot, 
 // the paths it was read from. A lost path-set compare-and-swap means the
 // outcome decided from our copy may no longer be right, so the state write is
 // not attempted.
-func (c *Controller) commitOutcome(ctx context.Context, snap *snapshot, batch entity.Batch, decision outcome) (bool, error) {
+func (c *Controller) commitOutcome(ctx context.Context, snap *snapshot, batch entity.Batch, decision outcome, winner entity.SpeculationPathEntry) (bool, error) {
 	if snap.isDirty(batch.ID) {
 		set, exists := snap.pathSets[batch.ID]
 		stored, err := c.persist(ctx, snap.store, set, exists)
@@ -275,7 +277,7 @@ func (c *Controller) commitOutcome(ctx context.Context, snap *snapshot, batch en
 	if decision == outcomeFail {
 		concludeMeta = speculationFailureMetadata(snap.pathSets[batch.ID], *snap)
 	}
-	landed, err := c.applyOutcome(ctx, snap.store, batch, decision, snap.isTrigger(batch.ID), concludeMeta)
+	landed, err := c.applyOutcome(ctx, snap.store, batch, decision, winner, snap.isTrigger(batch.ID), concludeMeta)
 	if err != nil {
 		return landed, c.attributed(ctx, err, entity.BatchSubject(batch.ID))
 	}
@@ -316,12 +318,19 @@ func (c *Controller) recordOutcome(snap *snapshot, batchID string, decision outc
 // recovery message and Process's self-heal exist to repair.
 //
 // concludeMeta is the failure a failed batch carries to conclude.
-func (c *Controller) applyOutcome(ctx context.Context, store orchstorage.Storage, batch entity.Batch, decision outcome, isTriggerBatch bool, concludeMeta map[string]string) (bool, error) {
+func (c *Controller) applyOutcome(ctx context.Context, store orchstorage.Storage, batch entity.Batch, decision outcome, winner entity.SpeculationPathEntry, isTriggerBatch bool, concludeMeta map[string]string) (bool, error) {
 	var state entity.BatchState
 
 	switch decision {
 	case outcomeLand:
 		state = entity.BatchStateLanding
+		pathBuild, err := store.GetPathBuildStore().Get(ctx, winner.ID, winner.Attempt)
+		if err != nil {
+			metrics.NamedCounter(c.metricsScope, opName, "storage_errors", 1, metrics.TagsFromContext(ctx)...)
+			return false, fmt.Errorf("failed to resolve winning build for path %s attempt %d: %w", winner.ID, winner.Attempt, err)
+		}
+		batch.WinningPathID = winner.ID
+		batch.WinningBuildID = pathBuild.BuildID
 
 	case outcomeFail, outcomeCancel:
 		state, _ = decision.terminalState()

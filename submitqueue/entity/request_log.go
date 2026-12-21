@@ -22,6 +22,15 @@ import (
 // already written. It stays on the log in History but never reaches a summary.
 const RequestLogMetadataKeyResent = "resent"
 
+const (
+	// RequestLogMetadataKeyBatchID names the batch that produced a request log.
+	RequestLogMetadataKeyBatchID = "batch_id"
+	// RequestLogMetadataKeyPathID names the speculation path whose build authorized landing.
+	RequestLogMetadataKeyPathID = "path_id"
+	// RequestLogMetadataKeyBuildID names the authoritative build that authorized landing.
+	RequestLogMetadataKeyBuildID = "build_id"
+)
+
 // RequestStatus is where a request is in the pipeline. It is customer-friendly and can be displayed to the user.
 // It is different from the request state, which is internal and used to implement a state machine. Request statuses can be
 // generally added freely by the system without breaking the state machine.

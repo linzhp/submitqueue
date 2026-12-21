@@ -217,6 +217,11 @@ func (h *runHarness) noBuildsDispatched() {
 		Return(entity.PathBuild{}, storage.ErrNotFound).AnyTimes()
 }
 
+func (h *runHarness) winningBuild(pathID string, attempt int, buildID string) {
+	h.pathBuilds.EXPECT().Get(gomock.Any(), pathID, attempt).
+		Return(entity.PathBuild{Queue: "q", PathID: pathID, Attempt: attempt, BuildID: buildID}, nil)
+}
+
 func speculatingHead() entity.Batch {
 	return entity.Batch{
 		ID: head, Queue: "q", State: entity.BatchStateSpeculating,
@@ -638,6 +643,7 @@ func TestRun_DecidedHeadIsNotSpeculatedOn(t *testing.T) {
 	}
 
 	h := newRunHarness(t, ctrl, spec, []entity.Batch{speculatingHead()})
+	h.winningBuild(passed.ID(), 1, "winning-build")
 	h.noBuildsDispatched()
 	// Both dependencies resolved the way the passed path assumed, so it lands.
 	h.batches.EXPECT().Get(gomock.Any(), dep1).Return(entity.Batch{ID: dep1, State: entity.BatchStateSucceeded}, nil)
@@ -676,6 +682,7 @@ func TestRun_LandableHeadGainsNoNewPath(t *testing.T) {
 	}
 
 	h := newRunHarness(t, ctrl, spec, []entity.Batch{speculatingHead()})
+	h.winningBuild(passed.ID(), 1, "winning-build")
 	h.noBuildsDispatched()
 	h.batches.EXPECT().Get(gomock.Any(), dep1).Return(entity.Batch{ID: dep1, State: entity.BatchStateSucceeded}, nil)
 	h.batches.EXPECT().Get(gomock.Any(), dep2).Return(entity.Batch{ID: dep2, State: entity.BatchStateFailed}, nil)
@@ -716,6 +723,7 @@ func TestRun_LandableHeadDispatchesAfterTheStateWrite(t *testing.T) {
 	passed := pathOver(entity.DependencyAssumptionSucceeds, entity.DependencyAssumptionSucceeds)
 
 	h := newRunHarness(t, ctrl, &speculationFixture{}, []entity.Batch{speculatingHead()})
+	h.winningBuild(passed.ID(), 1, "winning-build")
 	h.noBuildsDispatched()
 	h.batches.EXPECT().Get(gomock.Any(), dep1).Return(entity.Batch{ID: dep1, State: entity.BatchStateSucceeded}, nil)
 	h.batches.EXPECT().Get(gomock.Any(), dep2).Return(entity.Batch{ID: dep2, State: entity.BatchStateSucceeded}, nil)
@@ -746,6 +754,7 @@ func TestRun_LandableHeadDispatchesNothingWhenTheStateCASLoses(t *testing.T) {
 	passed := pathOver(entity.DependencyAssumptionSucceeds, entity.DependencyAssumptionSucceeds)
 
 	h := newRunHarness(t, ctrl, &speculationFixture{}, []entity.Batch{speculatingHead()})
+	h.winningBuild(passed.ID(), 1, "winning-build")
 	h.noBuildsDispatched()
 	h.batches.EXPECT().Get(gomock.Any(), dep1).Return(entity.Batch{ID: dep1, State: entity.BatchStateSucceeded}, nil)
 	h.batches.EXPECT().Get(gomock.Any(), dep2).Return(entity.Batch{ID: dep2, State: entity.BatchStateSucceeded}, nil)
@@ -1402,10 +1411,11 @@ func TestRun_CascadeDerivedBatchIsGivenARecoverySignalBeforeItLands(t *testing.T
 
 	landing := entity.Batch{ID: "102", Queue: "q", State: entity.BatchStateSpeculating, Version: 1}
 	h := newRunHarness(t, ctrl, &speculationFixture{}, []entity.Batch{landing})
-	h.noBuildsDispatched()
 
 	// No dependencies, so the passed path has nothing left to settle.
 	passedPath := entity.SpeculationPath{Head: landing.ID}
+	h.winningBuild(passedPath.ID(), 1, "winning-build")
+	h.noBuildsDispatched()
 	h.pathSets.EXPECT().Get(gomock.Any(), landing.ID).Return(entity.SpeculationPathSet{
 		Head:    landing.ID,
 		Paths:   []entity.SpeculationPathEntry{entryFor(passedPath, entity.SpeculationPathStatusPassed)},
@@ -1584,6 +1594,7 @@ func TestRun_LandingHeadReportsSpeculatedAndNoWait(t *testing.T) {
 	passed := pathOver(entity.DependencyAssumptionSucceeds, entity.DependencyAssumptionSucceeds)
 
 	h := newRunHarness(t, ctrl, &speculationFixture{}, []entity.Batch{memberHead()})
+	h.winningBuild(passed.ID(), 1, "winning-build")
 	h.noBuildsDispatched()
 	h.batches.EXPECT().Get(gomock.Any(), dep1).Return(entity.Batch{ID: dep1, State: entity.BatchStateSucceeded}, nil)
 	h.batches.EXPECT().Get(gomock.Any(), dep2).Return(entity.Batch{ID: dep2, State: entity.BatchStateSucceeded}, nil)
@@ -1604,6 +1615,43 @@ func TestRun_LandingHeadReportsSpeculatedAndNoWait(t *testing.T) {
 	assert.NotContains(t, h.metrics.Snapshot().Counters(), "test.speculate_controller.process.bypass+")
 }
 
+func TestRun_LandingPersistsOnlyTheWinningSuccessfulPathBuild(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	loser := entryFor(
+		pathOver(entity.DependencyAssumptionSucceeds, entity.DependencyAssumptionFails),
+		entity.SpeculationPathStatusPassed,
+	)
+	winner := entryFor(
+		pathOver(entity.DependencyAssumptionSucceeds, entity.DependencyAssumptionSucceeds),
+		entity.SpeculationPathStatusPassed,
+	)
+
+	h := newRunHarness(t, ctrl, &speculationFixture{}, []entity.Batch{memberHead()})
+	h.winningBuild(winner.ID, winner.Attempt, "winning-build")
+	h.batches.EXPECT().Get(gomock.Any(), dep1).Return(entity.Batch{ID: dep1, State: entity.BatchStateSucceeded}, nil)
+	h.batches.EXPECT().Get(gomock.Any(), dep2).Return(entity.Batch{ID: dep2, State: entity.BatchStateSucceeded}, nil)
+	h.pathSets.EXPECT().Get(gomock.Any(), head).Return(entity.SpeculationPathSet{
+		Head:    head,
+		Paths:   []entity.SpeculationPathEntry{loser, winner},
+		Version: 1,
+	}, nil).AnyTimes()
+	h.batches.EXPECT().
+		Update(gomock.Any(), gomock.Any(), int32(1), int32(2)).
+		DoAndReturn(func(_ context.Context, batch entity.Batch, _, _ int32) error {
+			assert.Equal(t, entity.BatchStateLanding, batch.State)
+			assert.Equal(t, winner.ID, batch.WinningPathID)
+			assert.Equal(t, "winning-build", batch.WinningBuildID)
+			assert.NotEqual(t, loser.ID, batch.WinningPathID)
+			return nil
+		})
+
+	require.NoError(t, h.run(head))
+
+	require.Len(t, h.logs, 1)
+	assert.Equal(t, entity.RequestStatusSpeculated, h.logs[0].Status)
+	assert.NotEqual(t, entity.RequestEventInvalidated, h.logs[0].Event)
+}
+
 func TestRun_BypassesUnsettledDependenciesWithFullCoverage(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	const (
@@ -1612,12 +1660,14 @@ func TestRun_BypassesUnsettledDependenciesWithFullCoverage(t *testing.T) {
 	)
 
 	h := newRunHarness(t, ctrl, &speculationFixture{}, []entity.Batch{memberHead()})
+	winner := passedPath(succeeds, succeeds)
+	h.winningBuild(winner.ID, winner.Attempt, "winning-build")
 	h.batches.EXPECT().Get(gomock.Any(), dep1).Return(entity.Batch{ID: dep1, State: entity.BatchStateSpeculating}, nil)
 	h.batches.EXPECT().Get(gomock.Any(), dep2).Return(entity.Batch{ID: dep2, State: entity.BatchStateLanding}, nil)
 	h.pathSets.EXPECT().Get(gomock.Any(), head).Return(entity.SpeculationPathSet{
 		Head: head,
 		Paths: []entity.SpeculationPathEntry{
-			passedPath(succeeds, succeeds),
+			winner,
 			passedPath(succeeds, fails),
 			passedPath(fails, succeeds),
 			passedPath(fails, fails),
@@ -1652,6 +1702,7 @@ func TestRun_SpeculatedIsReportedBeforeTheLandDispatch(t *testing.T) {
 
 	h := newRunHarness(t, ctrl, &speculationFixture{}, []entity.Batch{memberHead()})
 	h.failPublishTo("submitqueue-land")
+	h.winningBuild(passed.ID(), 1, "winning-build")
 	h.noBuildsDispatched()
 	h.batches.EXPECT().Get(gomock.Any(), dep1).Return(entity.Batch{ID: dep1, State: entity.BatchStateSucceeded}, nil)
 	h.batches.EXPECT().Get(gomock.Any(), dep2).Return(entity.Batch{ID: dep2, State: entity.BatchStateSucceeded}, nil)
